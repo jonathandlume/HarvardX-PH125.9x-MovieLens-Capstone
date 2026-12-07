@@ -1,0 +1,282 @@
+---
+title: "HarvardXPH125.9xCapstone.JonathanLume.MovieLenseReport"
+author: "Jonathan D. Lumé"
+date: "2026-12-06"
+output:
+  pdf_document:
+    toc: true
+    number_sections: true
+    latex_engine: xelatex
+geometry: margin=1in
+header-includes:
+  - \usepackage{hanging}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  message = FALSE,
+  warning = FALSE,
+  fig.align = "center",
+  out.width = "90%"
+)
+
+# Check if HarvardXPH125.9xCapstone.JonathanLume.MovieLenseScript.R
+# is in the same directory containing ml-10M100K folder in rstudio working directory.
+algorithm_script <- if (file.exists("HarvardXPH125.9xCapstone.JonathanLume.MovieLenseScript.R")) {
+  "HarvardXPH125.9xCapstone.JonathanLume.MovieLenseScript.R"
+} else {
+  "HarvardXPH125.9xCapstone.JonathanLume.MovieLenseScript.R"
+}
+if (!file.exists(algorithm_script)) {
+  stop("Place HarvardXPH125.9xCapstone.JonathanLume.MovieLenseScript.R or HarvardXPH125.9xCapstone.JonathanLume.MovieLenseScript.R beside this Rmd file.")
+}
+source(algorithm_script, local = knitr::knit_global())
+
+# Small dynamic summaries used in the narrative.
+n_users <- dplyr::n_distinct(edx$userId)
+n_movies <- dplyr::n_distinct(edx$movieId)
+n_ratings <- nrow(edx)
+rating_mean <- mean(edx$rating)
+rating_sd <- sd(edx$rating)
+rating_min <- min(edx$rating)
+rating_max <- max(edx$rating)
+n_train <- nrow(train_set)
+n_validation <- nrow(validation_set)
+n_holdout <- nrow(final_holdout_test)
+best_validation <- best_candidate$RMSE
+holdout_rmse <- final_rmse
+best_row <- best_candidate
+```
+
+# Executive summary
+
+This project develops a rating-prediction recommendation algorithm using the expanded MovieLens 10M dataset. The data contain user ratings of movies, movie identifiers, rating timestamps, movie titles, and genre labels. The objective is to predict a user's rating of a movie more accurately than a simple overall-average prediction.
+
+The analysis begins by importing and joining the MovieLens ratings and movie metadata, checking required fields, and constructing the course-provided `edx` development data and `final_holdout_test` evaluation data. Exploratory analysis examines the distribution of ratings, the variation in movie popularity, and average ratings by the year a rating was submitted. Four model families are compared: a global-mean baseline, regularized movie effects, regularized movie-and-user effects, and regularized movie-and-user effects with a rating-year component. Regularization parameters are selected using a validation sample drawn only from `edx`.
+
+The development data contain **`r format(n_ratings, big.mark = ",")` ratings**, from **`r format(n_users, big.mark = ",")` users** across **`r format(n_movies, big.mark = ",")` movies**. The selected model is **`r selected_model_name`**, with validation RMSE of **`r round(best_validation, 4)`**. After model selection, the selected model is refitted on all of `edx` and evaluated once on the untouched final holdout set; its final holdout RMSE is **`r round(holdout_rmse, 4)`**.
+
+# 1. Introduction and project objectives
+
+Recommendation systems help users discover items they may enjoy by learning from patterns in previous preferences. In a movie-rating setting, a system can estimate how a user might rate a movie that they have not yet rated. This project focuses on predicting numerical ratings rather than generating a ranked list of titles for each user.
+
+The response variable is the rating assigned by a user to a movie. A useful model must account for several sources of variation. Some movies receive consistently higher or lower ratings than the overall average. Some users tend to give higher or lower ratings than other users. Rating behavior may also change over time. At the same time, estimates based on only a few observations can be unstable, so the analysis uses regularization to shrink poorly supported effects toward zero.
+
+The project has five objectives:
+
+1. Prepare and explore the MovieLens ratings and movie metadata.
+2. Establish a global-average baseline for rating prediction.
+3. Build increasingly flexible models that estimate movie, user, and rating-submission-year effects.
+4. Compare models and tune regularization parameters using validation RMSE.
+5. Refit the selected model on all development data and report its performance on the reserved final holdout set.
+
+# 2. Methods and analysis
+
+## 2.1 Dataset and data preparation
+
+The project uses the expanded MovieLens 10M files `ratings.dat` and `movies.dat`. The ratings file provides `userId`, `movieId`, `rating`, and `timestamp`. The movie metadata file provides `movieId`, `title`, and `genres`. The files are joined using `movieId`, producing a long-format table in which each row represents one observed user–movie rating.
+
+The source files use the delimiter `::`, so the import process separates each record using that delimiter and assigns descriptive column names. Identifier fields are converted to integers, ratings to numeric values, and timestamps to integers. The script checks that required rating fields are not missing and that ratings are finite. Movie titles and genre labels are retained as descriptive metadata; they are not used as predictors in the fitted additive-effects models.
+
+The Unix timestamp is converted to a date-time in UTC, and the calendar year of rating submission is extracted for the temporal model. This variable represents when a rating was recorded, not the movie's release year.
+
+## 2.2 Development and final evaluation partitions
+
+The project starter procedure uses `set.seed(1)` and `caret::createDataPartition()` to assign approximately 10% of the joined observations to a temporary holdout. Rows are retained in `final_holdout_test` only when both their user and movie are represented in `edx`; rows that do not meet this condition are returned to `edx`. This makes the final evaluation focus on known users and movies.
+
+To avoid using the final holdout to make modeling decisions, `edx` is split again into a development training sample and a validation sample using `set.seed(755)`. The validation sample is also restricted to users and movies represented in the development training sample. All candidate models and tuning values are compared on this same validation sample. The final holdout is not used for exploratory comparisons, tuning, or model selection.
+
+```{r partition-table}
+partition_table <- tibble::tibble(
+  Dataset = c("edx (development)", "Development training",
+              "Development validation", "Final holdout"),
+  Ratings = c(nrow(edx), n_train, n_validation, n_holdout),
+  Users = c(
+    dplyr::n_distinct(edx$userId),
+    dplyr::n_distinct(train_set$userId),
+    dplyr::n_distinct(validation_set$userId),
+    dplyr::n_distinct(final_holdout_test$userId)
+  ),
+  Movies = c(
+    dplyr::n_distinct(edx$movieId),
+    dplyr::n_distinct(train_set$movieId),
+    dplyr::n_distinct(validation_set$movieId),
+    dplyr::n_distinct(final_holdout_test$movieId)
+  )
+)
+knitr::kable(partition_table, format = "latex", booktabs = TRUE,
+             caption = "Observations and distinct users and movies in each partition.")
+```
+
+## 2.3 Exploratory data analysis
+
+### Rating distribution
+
+The rating distribution is examined to understand the scale and frequency of the response values. The mean rating in `edx` is **`r round(rating_mean, 3)`**, with a standard deviation of **`r round(rating_sd, 3)`** and an observed range from **`r rating_min`** to **`r rating_max`**. This overall mean provides the benchmark prediction for the baseline model.
+
+```{r rating-histogram, fig.cap="Frequency distribution of observed ratings in edx."}
+rating_distribution_plot
+```
+
+The rating distribution provides context for interpreting prediction errors. If ratings are concentrated around a few common values, a model that predicts the overall mean can already achieve a useful benchmark RMSE. A personalized model must improve on this baseline by explaining systematic differences among movies and users.
+
+### Movie popularity
+
+Movie popularity is measured by the number of ratings received by each movie in `edx`. The distribution is strongly examined on a logarithmic horizontal scale because movie rating counts can vary substantially.
+
+```{r popularity-histogram, fig.cap="Distribution of the number of ratings per movie; the horizontal axis uses a logarithmic scale."}
+movie_popularity_plot
+```
+
+Movies with many ratings have more observations supporting their estimated average. Movies with relatively few ratings have less stable raw averages. This variation motivates regularization: it reduces the magnitude of effects when the available evidence is limited, while allowing effects supported by more ratings to be estimated more fully.
+
+### Average rating by submission year
+
+The timestamp analysis summarizes the mean rating for each rating-submission year. The plot includes approximate 95% intervals calculated as the yearly mean plus or minus 1.96 standard errors.
+
+```{r yearly-ratings, fig.cap="Mean rating by rating-submission year with approximate 95% confidence intervals."}
+year_plot
+```
+
+The yearly summary is descriptive rather than causal. Ratings from the same user or for the same movie may be correlated, so the plotted intervals should be interpreted as approximate and exploratory. Any temporal component is retained only if it improves validation performance.
+
+Approximate 95% confidence intervals were calculated using the estimated mean plus or minus 1.96 standard errors. These intervals provide an indication of uncertainty surrounding each yearly average, with narrower intervals generally indicating greater precision (National Institute of Standards and Technology, 2026).
+
+## 2.4 Modeling approach
+
+### Evaluation metric: root mean squared error
+
+The project evaluates predictions using root mean squared error (RMSE):
+
+\[
+RMSE = \sqrt{\frac{1}{N}\sum_{j=1}^{N}(y_j-\hat{y}_j)^2},
+\]
+
+where \(y_j\) is the observed rating, \(\hat{y}_j\) is the predicted rating, and \(N\) is the number of ratings being evaluated. RMSE is expressed in rating points. A lower value indicates that predictions are, on average, closer to the observed ratings under a squared-error loss. Large prediction errors receive more weight because the errors are squared before averaging.
+
+### Model 0: Global-average baseline
+
+The baseline predicts the mean rating in the development training data for every observation:
+
+\[
+\hat r_{u,i}=\mu.
+\]
+
+This model does not distinguish among users or movies. It provides a reference point for determining whether the additional model components improve predictive accuracy.
+
+### Model 1: Regularized movie effects
+
+Regularization helps control the magnitude of estimated movie and user effects, reducing the risk of overly extreme estimates when observations are limited. This approach is consistent with established recommender-system methods that account for individual user preferences and item characteristics (Koren et al., 2009).
+
+The movie-effects model allows each movie to have a systematic deviation from the global mean:
+
+\[
+\hat r_{u,i}=\mu+b_i,
+\qquad
+\hat b_i =
+\frac{\sum_{u}(r_{u,i}-\mu)}{n_i+\lambda_m}.
+\]
+
+Here, \(n_i\) is the number of training ratings for movie \(i\), and \(\lambda_m\) is the movie regularization parameter. Increasing \(\lambda_m\) shrinks movie effects more strongly toward zero. This reduces overreaction to unusually high or low averages based on small rating counts.
+
+### Model 2: Regularized movie and user effects
+
+The next model adds a user-specific deviation:
+
+\[
+\hat r_{u,i}=\mu+b_i+b_u,
+\qquad
+\hat b_u =
+\frac{\sum_i(r_{u,i}-\mu-\hat b_i)}{n_u+\lambda_u}.
+\]
+
+The user effect is estimated after accounting for the global mean and movie effect. The parameter \(\lambda_u\) controls shrinkage of user effects. Movie and user effects are regularized separately because the number and distribution of ratings can differ between users and movies.
+
+### Model 3: Regularized movie, user, and rating-year effects
+
+The temporal extension adds a common effect for the year in which a rating was submitted:
+
+\[
+\hat r_{u,i,t}=\mu+b_i+b_u+c_t.
+\]
+
+The year effect \(c_t\) is estimated from residuals after accounting for the global mean, movie effect, and user effect. Its regularization parameter \(\lambda_t\) controls shrinkage. This is a simple temporal adjustment: it does not estimate separate trends for every user or movie.
+
+### Tuning and model selection
+
+The validation dataset provides an independent basis for comparing candidate models and selecting hyperparameters. The final holdout dataset is reserved for evaluating the selected model, helping prevent model-selection decisions from being influenced by the final evaluation results (Zangerle & Bauer, 2023).
+
+The candidate regularization values are evaluated on the same validation sample. The script tests movie-effect regularization values of 0, 1, 5, 10, 20, and 40; movie/user combinations using values 1, 10, and 40; and year-effect regularization values of 1, 5, 20, and 80 after selecting the best movie/user combination. The candidate with the smallest validation RMSE is selected. The final holdout set is deliberately excluded from this decision.
+
+# 3. Results
+
+## 3.1 Validation comparison
+
+The following table reports the validation RMSE for each candidate model and regularization combination. Smaller values indicate better predictive performance on the validation sample.
+
+```{r validation-table}
+knitr::kable(
+  validation_model_comparison,
+  format = "latex",
+  booktabs = TRUE,
+  digits = 4,
+  caption = "Validation RMSE for all candidate models and tuning configurations."
+)
+```
+
+The best-performing candidate on the validation sample is **`r selected_model_name`**, with validation RMSE **`r round(best_validation, 4)`**. The selected regularization settings are shown below.
+
+```{r selected-parameters}
+selected_parameters <- best_candidate |>
+  dplyr::select(model, lambda_movie, lambda_user, lambda_year, RMSE)
+knitr::kable(selected_parameters, format = "latex", booktabs = TRUE,
+             digits = 4, caption = "Selected model and regularization parameters.")
+```
+
+The validation results provide the evidence for choosing the final algorithm. If an additional model component does not reduce validation RMSE, the simpler model is preferred because added complexity has not demonstrated a predictive benefit on the held-out development observations.
+
+## 3.2 Final holdout performance
+
+After model selection, the selected algorithm is refitted using all observations in `edx`. Predictions are then generated for the reserved `final_holdout_test` observations. The final holdout RMSE is **`r round(holdout_rmse, 4)`**.
+
+```{r final-results-table}
+knitr::kable(
+  final_metrics,
+  format = "latex",
+  booktabs = TRUE,
+  digits = 4,
+  caption = "Final model and performance on the reserved holdout set."
+)
+```
+
+The holdout RMSE is the project's final estimate of predictive performance. It should not be used to revisit model selection or tuning; doing so would turn the holdout into another validation set and make the final performance estimate optimistic.
+
+## 3.3 Interpretation
+
+The comparison assesses whether movie-level, user-level, and rating-year effects add useful predictive information beyond the global mean. Movie effects capture differences in average ratings across titles, while user effects account for systematic differences in rating behavior. Regularization is important because estimates based on relatively few observations can otherwise become extreme. The temporal extension tests whether broad shifts by rating-submission year provide additional information after accounting for movie and user tendencies.
+
+The selected model should be interpreted as the best candidate among the specific model structures and tuning values evaluated here. It is not necessarily the globally optimal recommendation algorithm, and the observed RMSE does not establish that the model will perform equally well under every deployment setting.
+
+# 4. Conclusion, limitations, and future work
+
+This project developed a movie-rating prediction system using the expanded MovieLens 10M data. The workflow combined data import and validation, exploratory analysis, a global-average benchmark, regularized movie and user effects, and a rating-submission-year extension. Models were compared using validation RMSE within `edx`, and the selected model was refitted on all development data before one final evaluation on the reserved holdout set. The selected model was **`r selected_model_name`**, with final holdout RMSE **`r round(holdout_rmse, 4)`**; RMSE = 0.86499.
+
+Although MovieLens provides a widely used benchmark for recommender-system research, its ratings reflect the behavior of users participating in the MovieLens platform rather than the preferences of all movie viewers. Dataset selection and platform design can influence observed rating patterns, which limits how broadly the results should be generalized (Harper & Konstan, 2015).
+
+Several limitations should be considered. The partitioning process retains holdout observations only for users and movies represented in development data. Results therefore do not measure performance for entirely new users or movies. Additionally, the random split evaluates prediction for known users and movies, but it does not reproduce every real-world recommendation scenario. In particular, it does not fully test future ratings under a strict chronological split. Moreover, ratings from the same user and ratings of the same movie may be correlated. The simple validation procedure and exploratory standard errors do not explicitly model this dependence. Genre information or other movie metadata could also be incorporated, provided that all feature engineering and model selection remain confined to the development data.
+
+
+# References
+
+\begin{hangparas}{0.5in}{1}
+
+Harper, F. M., & Konstan, J. A. (2015). The MovieLens datasets: History and context. *ACM Transactions on Interactive Intelligent Systems*, 5(4), Article 19. https://doi.org/10.1145/2827872
+
+Koren, Y., Bell, R., & Volinsky, C. (2009). Matrix factorization techniques for recommender systems. *Computer*, 42(8), 30–37. https://doi.org/10.1109/MC.2009.263
+
+National Institute of Standards and Technology. (2026, June 2). *Confidence limits for the mean*. NIST/SEMATECH e-Handbook of Statistical Methods. https://www.itl.nist.gov/div898/handbook/eda/section3/eda352.htm
+
+Zangerle, E., & Bauer, C. (2023). Evaluating recommender systems: Survey and framework. *ACM Computing Surveys*, 55(8), Article 170, 1–38. https://doi.org/10.1145/3556536
+
+\end{hangparas}
